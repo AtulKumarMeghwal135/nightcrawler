@@ -1,0 +1,90 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { readFile, rename, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const TARGET = join(homedir(), "nightjanitor-demo");
+const CHECKPOINT = "runs/tasks.json";
+const MODEL = process.env.TIRION_MODEL ?? "gemini-3.5-flash-lite";
+const MAX_ATTEMPTS = 3;
+
+type Task = {
+  issueKey: string; rule: string; file: string; line: number; message: string;
+  status: string; branch?: string; baselineSha?: string; attempts?: number; reason?: string; updatedAt?: string;
+};
+
+const git = (...args: string[]) => execFileSync("git", args, { cwd: TARGET, encoding: "utf8" }).trim();
+const tasks: Task[] = JSON.parse(await readFile(CHECKPOINT, "utf8"));
+
+// Write to a temp file first, so a crash cannot leave a half-written checkpoint
+async function save(task: Task, status: string, reason?: string) {
+  Object.assign(task, { status, reason, updatedAt: new Date().toISOString() });
+  await writeFile(`${CHECKPOINT}.tmp`, JSON.stringify(tasks, null, 2));
+  await rename(`${CHECKPOINT}.tmp`, CHECKPOINT);
+  console.log(`[${status}] ${task.message}${reason ? ` (${reason})` : ""}`);
+}
+
+// Throw away uncommitted work on the fix branch and go back to main
+function abandon(branch: string) {
+  if (git("branch", "--show-current") === branch) {
+    git("reset", "--hard");
+    git("clean", "-fd");
+    git("switch", "main");
+  }
+  if (git("branch", "--list", branch)) git("branch", "-D", branch);
+}
+
+// 1. Recovery: a task still marked "repairing" means the last run was interrupted
+for (const task of tasks.filter((t) => t.status === "repairing")) {
+  abandon(task.branch!);
+  await save(task, "pending", "recovered after interruption");
+}
+
+const task = tasks.find((t) => t.status === "pending" && (t.attempts ?? 0) < MAX_ATTEMPTS);
+if (!task) {
+  console.log("Nothing to repair.");
+  process.exit(0);
+}
+
+// 2. Start only from a clean main
+if (git("status", "--porcelain")) throw new Error("Target repo has uncommitted changes. Stopping.");
+git("switch", "main");
+
+task.branch = `fix/${task.issueKey}`;
+task.baselineSha = git("rev-parse", "HEAD");
+task.attempts = (task.attempts ?? 0) + 1;
+await save(task, "repairing");
+if (git("branch", "--list", task.branch)) git("branch", "-D", task.branch);
+git("switch", "-c", task.branch);
+
+// 3. Ask Tirion to fix it. Its exit code is only a hint; the diff and tests decide.
+const prompt = `In ${task.file}, fix this issue on line ${task.line}: ${task.message} Change nothing else. Do not commit.`;
+const agent = spawnSync(
+  "tirion",
+  ["--build-provider-profile", "google", "--build-base-model", MODEL, "--access", "workspace", "--prompt", prompt],
+  { cwd: TARGET, stdio: "inherit", timeout: 10 * 60_000 },
+);
+if (agent.error) console.log(`Tirion problem: ${agent.error.message}`);
+
+// 4. Verify
+const changed = [
+  ...git("diff", "--name-only", "HEAD").split("\n"),
+  ...git("ls-files", "--others", "--exclude-standard").split("\n"),
+].filter(Boolean);
+const committed = git("rev-parse", "HEAD") !== task.baselineSha;
+
+if (changed.length === 0 && !committed) {
+  abandon(task.branch);
+  await save(task, task.attempts < MAX_ATTEMPTS ? "pending" : "deferred", "no change was made");
+} else if (committed || changed.length !== 1 || changed[0] !== task.file) {
+  abandon(task.branch);
+  await save(task, "rejected", "changed more than the one allowed file, or committed");
+} else if (spawnSync("npm", ["test"], { cwd: TARGET, stdio: "inherit", timeout: 5 * 60_000 }).status !== 0) {
+  abandon(task.branch);
+  await save(task, "rejected", "tests failed");
+} else {
+  git("add", task.file);
+  git("commit", "-m", `fix: ${task.message} (${task.rule})`);
+  git("switch", "main");
+  await save(task, "verified_locally");
+}
