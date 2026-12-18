@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { isActionable } from "../policy.ts";
+import { isActionable, patchHelps, stillFlagged } from "../policy.ts";
 
 const TARGET = join(homedir(), "nightjanitor-demo");
 const CHECKPOINT = "runs/tasks.json";
@@ -62,6 +62,14 @@ git("switch", "main");
 git("pull", "--ff-only", "origin", "main"); // humans merge on GitHub, so refresh local main first
 if (!hasBranch(STAGING)) git("branch", STAGING, "main");
 
+// An earlier stacked fix may already have covered this issue
+if (stillFlagged(task.rule, task.message, git("show", `${STAGING}:${task.file}`)) === false) {
+  const prUrl = tasks.find((t) => t.staged && t.prUrl)?.prUrl;
+  Object.assign(task, { staged: true, prUrl });
+  await save(task, "already_fixed", "an earlier commit on staging already covers this");
+  process.exit(0);
+}
+
 // 3. Each fix is built on top of the previous ones, so they never conflict
 task.branch = `fix/${task.issueKey}`;
 task.baselineSha = git("rev-parse", STAGING);
@@ -93,6 +101,9 @@ if (changed.length === 0 && !committed) {
 } else if (committed || changed.length !== 1 || changed[0] !== task.file) {
   abandon(task.branch);
   await save(task, "rejected", "changed more than the one allowed file, or committed");
+} else if (patchHelps(task.rule, git("diff", "HEAD", "-U0", "--", task.file)) === false) {
+  abandon(task.branch);
+  await save(task, "rejected", "the patch does not remove the flagged call (it may have undone an earlier fix)");
 } else if (spawnSync("npm", ["test"], { cwd: TARGET, stdio: "inherit", timeout: 5 * 60_000 }).status !== 0) {
   abandon(task.branch);
   await save(task, "rejected", "tests failed");

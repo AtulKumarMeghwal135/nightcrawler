@@ -14,7 +14,7 @@ type Task = {
 
 const tasks: Task[] = JSON.parse(await readFile(CHECKPOINT, "utf8"));
 // Rejected fixes were removed from staging, so a merge or close says nothing about them
-const WAITING = new Set(["verified_locally", "pr_opened", "ready_for_review", "needs_human_review"]);
+const WAITING = new Set(["verified_locally", "pr_opened", "ready_for_review", "needs_human_review", "already_fixed"]);
 const inTarget = (cmd: string, args: string[]) => spawnSync(cmd, args, { cwd: TARGET, encoding: "utf8", timeout: 60_000 });
 let changed = false;
 let cleanupStaging = false;
@@ -26,7 +26,7 @@ for (const task of tasks.filter((t) => t.prUrl && WAITING.has(t.status))) {
   if (state === "OPEN") continue;
   if (task.staged) cleanupStaging = true;
 
-  const retry = state === "CLOSED" && ["verified_locally", "pr_opened", "ready_for_review"].includes(task.status);
+  const retry = state === "CLOSED" && ["verified_locally", "pr_opened", "ready_for_review", "already_fixed"].includes(task.status);
   if (state === "MERGED") Object.assign(task, { status: "merged", reason: "merged by a human" });
   else if (retry) {
     // A human closed the PR: forget the old work and try again from current main

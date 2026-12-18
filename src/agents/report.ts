@@ -16,6 +16,7 @@ const sections: [string, string, Task[]][] = [
   ["Rejected", "Failed verification. Nothing was kept.", by("rejected", "rejected_by_sonar")],
   ["Deferred", "Could not be attempted. Try again later.", by("deferred")],
   ["Still in progress", "Waiting for tests, a PR, or the SonarCloud check.", by("pending", "repairing", "verified_locally", "pr_opened")],
+  ["Already fixed by another commit", "An earlier fix on the staging branch also covered this issue.", by("already_fixed")],
   ["Closed without merging", "A human closed the PR.", by("closed")],
   ["Merged", "Merged by a human, or no longer reported by SonarQube.", by("merged", "resolved")],
 ];
