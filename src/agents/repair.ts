@@ -2,18 +2,22 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isActionable } from "../policy.ts";
 
 const TARGET = join(homedir(), "nightjanitor-demo");
 const CHECKPOINT = "runs/tasks.json";
 const MODEL = process.env.TIRION_MODEL ?? "gemini-3.5-flash-lite";
 const MAX_ATTEMPTS = 3;
+const STAGING = "nightjanitor/staging"; // every verified fix is stacked here, one commit each
 
 type Task = {
-  issueKey: string; rule: string; file: string; line: number; message: string;
-  status: string; branch?: string; baselineSha?: string; attempts?: number; reason?: string; updatedAt?: string;
+  issueKey: string; rule: string; file: string; line: number; message: string; status: string;
+  branch?: string; baselineSha?: string; stagedSha?: string; staged?: boolean;
+  attempts?: number; reason?: string; updatedAt?: string; prUrl?: string;
 };
 
 const git = (...args: string[]) => execFileSync("git", args, { cwd: TARGET, encoding: "utf8" }).trim();
+const hasBranch = (name: string) => git("branch", "--list", name) !== "";
 const tasks: Task[] = JSON.parse(await readFile(CHECKPOINT, "utf8"));
 
 // Write to a temp file first, so a crash cannot leave a half-written checkpoint
@@ -31,34 +35,44 @@ function abandon(branch: string) {
     git("clean", "-fd");
     git("switch", "main");
   }
-  if (git("branch", "--list", branch)) git("branch", "-D", branch);
+  if (hasBranch(branch)) git("branch", "-D", branch);
 }
 
 // 1. Recovery: a task still marked "repairing" means the last run was interrupted
 for (const task of tasks.filter((t) => t.status === "repairing")) {
   abandon(task.branch!);
-  await save(task, "pending", "recovered after interruption");
+  const landed = hasBranch(STAGING)
+    ? git("log", STAGING, "--fixed-strings", `--grep=[issue:${task.issueKey}]`, "--format=%H", "-n", "1")
+    : "";
+  if (landed) {
+    Object.assign(task, { stagedSha: landed, staged: true });
+    await save(task, "verified_locally", "recovered: the fix had already reached staging");
+  } else await save(task, "pending", "recovered after interruption");
 }
 
-const task = tasks.find((t) => t.status === "pending" && (t.attempts ?? 0) < MAX_ATTEMPTS);
+const task = tasks.find((t) => isActionable(t, tasks));
 if (!task) {
   console.log("Nothing to repair.");
   process.exit(0);
 }
 
-// 2. Start only from a clean main
+// 2. Start from a clean, up-to-date main, and make sure the staging branch exists
 if (git("status", "--porcelain")) throw new Error("Target repo has uncommitted changes. Stopping.");
 git("switch", "main");
+git("pull", "--ff-only", "origin", "main"); // humans merge on GitHub, so refresh local main first
+if (!hasBranch(STAGING)) git("branch", STAGING, "main");
 
+// 3. Each fix is built on top of the previous ones, so they never conflict
 task.branch = `fix/${task.issueKey}`;
-task.baselineSha = git("rev-parse", "HEAD");
+task.baselineSha = git("rev-parse", STAGING);
 task.attempts = (task.attempts ?? 0) + 1;
 await save(task, "repairing");
-if (git("branch", "--list", task.branch)) git("branch", "-D", task.branch);
-git("switch", "-c", task.branch);
+if (hasBranch(task.branch)) git("branch", "-D", task.branch);
+git("switch", "-c", task.branch, STAGING);
 
-// 3. Ask Tirion to fix it. Its exit code is only a hint; the diff and tests decide.
-const prompt = `In ${task.file}, fix this issue on line ${task.line}: ${task.message} Change nothing else. Do not commit.`;
+// 4. Ask Tirion to fix it. Its exit code is only a hint; the diff and tests decide.
+// Line numbers come from main, so earlier stacked fixes may have shifted them: say "near".
+const prompt = `In ${task.file}, fix this issue near line ${task.line}: ${task.message} Change nothing else. Do not commit.`;
 const agent = spawnSync(
   "tirion",
   ["--build-provider-profile", "google", "--build-base-model", MODEL, "--access", "workspace", "--prompt", prompt],
@@ -66,7 +80,7 @@ const agent = spawnSync(
 );
 if (agent.error) console.log(`Tirion problem: ${agent.error.message}`);
 
-// 4. Verify
+// 5. Verify
 const changed = [
   ...git("diff", "--name-only", "HEAD").split("\n"),
   ...git("ls-files", "--others", "--exclude-standard").split("\n"),
@@ -84,7 +98,12 @@ if (changed.length === 0 && !committed) {
   await save(task, "rejected", "tests failed");
 } else {
   git("add", task.file);
-  git("commit", "-m", `fix: ${task.message} (${task.rule})`);
+  git("commit", "-m", `fix: ${task.message} (${task.rule}) [issue:${task.issueKey}]`);
+  task.stagedSha = git("rev-parse", "HEAD");
+  git("switch", STAGING);
+  git("merge", "--ff-only", task.branch);
+  git("branch", "-D", task.branch);
   git("switch", "main");
+  task.staged = true;
   await save(task, "verified_locally");
 }
