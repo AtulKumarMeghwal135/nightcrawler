@@ -15,6 +15,7 @@ const DELAY_MS = Number(process.env.DELAY_SECONDS ?? 90) * 1000; // pause betwee
 const IDLE_MS = Number(process.env.IDLE_SECONDS ?? 600) * 1000; // pause when the queue is empty
 const STOP_WHEN_IDLE = process.env.NJ_STOP_WHEN_IDLE === "1";
 const MAX_FAILURES = 5;
+const BACKOFF_S = Number(process.env.NJ_BACKOFF_SECONDS ?? 60); // wait this long (times the attempt number) when the model is busy or over quota
 const STATE_FILE = "runs/shift.json";
 
 // Four roles, each an Omega agent with only the tools its job needs.
@@ -73,7 +74,7 @@ function saveState(s: State) {
 
 // ---- Run one role as a durable Omega run ----------------------------------------------------
 async function runRole(state: State, role: Role): Promise<boolean> {
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
     let rec = state.runs[role.name] ? await store.get(state.runs[role.name]) : undefined;
     if (!rec || ["succeeded", "failed", "cancelled"].includes(rec.status)) {
       const spec = {
@@ -100,6 +101,11 @@ async function runRole(state: State, role: Role): Promise<boolean> {
     if (rec.status === "succeeded" && !proven) log(`role ${role.name}: the agent finished but stage "${role.proof}" did not run successfully; not trusting its summary`);
     else if (/indeterminate/i.test(rec.error ?? "")) log(`role ${role.name}: interrupted in the middle of stage "${role.proof}". Omega will not blindly repeat it. Stage scripts recover from the task file and git, so starting a fresh run`);
     else log(`role ${role.name}: run ${rec.status}: ${(rec.error ?? "").slice(0, 200)}`);
+    if (/429|quota|RESOURCE_EXHAUSTED|503|UNAVAILABLE|high demand|overloaded/i.test(rec.error ?? "")) {
+      const wait = BACKOFF_S * attempt;
+      log(`the model provider is busy or over quota; waiting ${wait}s before trying again`);
+      await sleep(wait * 1000);
+    }
     state.runs[role.name] = ""; // force a new run on the next attempt
   }
   return false;
