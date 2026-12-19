@@ -8,7 +8,7 @@ const TARGET = join(homedir(), "nightjanitor-demo");
 const CHECKPOINT = "runs/tasks.json";
 const MODEL = process.env.TIRION_MODEL ?? "gemini-3.5-flash-lite";
 const MAX_ATTEMPTS = 3;
-const STAGING = "nightjanitor/staging"; // every verified fix is stacked here, one commit each
+const STAGING = "nightcrawler/staging"; // every verified fix is stacked here, one commit each
 
 type Task = {
   issueKey: string; rule: string; file: string; line: number; message: string; status: string;
@@ -64,7 +64,7 @@ if (!hasBranch(STAGING)) git("branch", STAGING, "main");
 
 // An earlier stacked fix may already have covered this issue
 if (stillFlagged(task.rule, task.message, git("show", `${STAGING}:${task.file}`)) === false) {
-  const prUrl = tasks.find((t) => t.staged && t.prUrl)?.prUrl;
+  const prUrl = tasks.find((t) => t.staged && t.prUrl && ["verified_locally", "pr_opened", "ready_for_review"].includes(t.status))?.prUrl;
   Object.assign(task, { staged: true, prUrl });
   await save(task, "already_fixed", "an earlier commit on staging already covers this");
   process.exit(0);
@@ -82,7 +82,7 @@ git("switch", "-c", task.branch, STAGING);
 // Line numbers come from main, so earlier stacked fixes may have shifted them: say "near".
 const prompt = `In ${task.file}, fix this issue near line ${task.line}: ${task.message} Change nothing else. Do not commit.`;
 const agent = spawnSync(
-  "tirion",
+  process.env.NJ_TIRION_BIN ?? "tirion",
   ["--build-provider-profile", "google", "--build-base-model", MODEL, "--access", "workspace", "--prompt", prompt],
   { cwd: TARGET, stdio: "inherit", timeout: 10 * 60_000 },
 );

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Runs Tirion inside a bubblewrap sandbox with a root folder built from scratch.
+# It sees only system programs (read-only), Tirion's own program and state folders,
+# and the demo repo as its workspace. Your home folder and Windows drives do not exist inside.
+set -euo pipefail
+DEMO="${NJ_DEMO_DIR:-$HOME/nightjanitor-demo}"
+exec bwrap \
+  --ro-bind /usr /usr \
+  --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/sbin /sbin \
+  --ro-bind /etc /etc \
+  --ro-bind-try /mnt/wsl /mnt/wsl \
+  --dev /dev --proc /proc --tmpfs /tmp \
+  --dir /sandbox/home \
+  --ro-bind "$HOME/.local/bin/tirion" /sandbox/tirion \
+  --bind "$HOME/.config/tirion" /sandbox/home/.config/tirion \
+  --bind "$HOME/.local/share/Tirion" /sandbox/home/.local/share/Tirion \
+  --bind "$HOME/.tirion" /sandbox/home/.tirion \
+  --bind "$DEMO" /sandbox/work \
+  --unshare-pid --die-with-parent \
+  --setenv HOME /sandbox/home \
+  --chdir /sandbox/work \
+  /sandbox/tirion "$@"

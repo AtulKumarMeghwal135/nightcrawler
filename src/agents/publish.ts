@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 const TARGET = join(homedir(), "nightjanitor-demo");
 const CHECKPOINT = "runs/tasks.json";
 const PROJECT = "AtulKumarMeghwal135_nightjanitor-demo";
-const STAGING = "nightjanitor/staging";
+const STAGING = "nightcrawler/staging";
 
 type Task = {
   rule: string; file: string; line?: number; message: string; status: string; staged?: boolean;
@@ -30,7 +30,7 @@ function findOrCreatePr(): string {
   const existing = gh(["pr", "view", STAGING, "--json", "url,state", "--jq", 'select(.state=="OPEN") | .url']);
   if (existing.status === 0 && existing.stdout.trim()) return existing.stdout.trim();
   const body = "Automated fixes, one commit per fix. Each was checked by tests and SonarCloud before being added. Review the commits, then merge.";
-  return run("gh", ["pr", "create", "--base", "main", "--head", STAGING, "--title", "NightJanitor: verified fixes", "--body", body]);
+  return run("gh", ["pr", "create", "--base", "main", "--head", STAGING, "--title", "NightCrawler: verified fixes", "--body", body]);
 }
 
 // Wait up to 10 minutes for SonarCloud to check this exact commit

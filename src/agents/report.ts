@@ -21,7 +21,7 @@ const sections: [string, string, Task[]][] = [
   ["Merged", "Merged by a human, or no longer reported by SonarQube.", by("merged", "resolved")],
 ];
 
-let out = `# NightJanitor report\n\nGenerated: ${new Date().toISOString()}\n\n## Summary\n\n| Status | Count |\n|---|---|\n`;
+let out = `# NightCrawler report\n\nGenerated: ${new Date().toISOString()}\n\n## Summary\n\n| Status | Count |\n|---|---|\n`;
 for (const [title, , list] of sections) out += `| ${title} | ${list.length} |\n`;
 out += `\nTotal tasks: ${tasks.length}\n`;
 for (const [title, note, list] of sections) {

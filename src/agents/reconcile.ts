@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 const TARGET = join(homedir(), "nightjanitor-demo");
 const CHECKPOINT = "runs/tasks.json";
-const STAGING = "nightjanitor/staging";
+const STAGING = "nightcrawler/staging";
 
 type Task = {
   message: string; status: string; branch?: string; prUrl?: string; attempts?: number; staged?: boolean;
@@ -19,12 +19,26 @@ const inTarget = (cmd: string, args: string[]) => spawnSync(cmd, args, { cwd: TA
 let changed = false;
 let cleanupStaging = false;
 
+// The one PR that is open right now for the staging branch, if any. While it is open the branch must never be deleted.
+const listed = inTarget("gh", ["pr", "list", "--head", STAGING, "--state", "open", "--json", "url", "--jq", ".[0].url // empty"]);
+if (listed.status !== 0) { console.log("Could not list pull requests; leaving everything as it is."); process.exit(0); }
+const openStaging = listed.stdout.trim();
+const onStaging = (sha?: string) => !!sha && inTarget("git", ["merge-base", "--is-ancestor", sha, STAGING]).status === 0;
+
 for (const task of tasks.filter((t) => t.prUrl && WAITING.has(t.status))) {
   const result = inTarget("gh", ["pr", "view", task.prUrl!, "--json", "state", "--jq", ".state"]);
   if (result.status !== 0) { console.log(`Could not check ${task.prUrl}; leaving it as is.`); continue; }
   const state = result.stdout.trim();
   if (state === "OPEN") continue;
-  if (task.staged) cleanupStaging = true;
+  // A stale link to an old PR, while this task's commit is really on the open staging PR: just fix the link
+  if (task.staged && openStaging && onStaging(task.stagedSha)) {
+    task.prUrl = openStaging;
+    task.updatedAt = new Date().toISOString();
+    console.log(`[${task.status}] ${task.message} (re-linked to the open staging PR)`);
+    changed = true;
+    continue;
+  }
+  if (task.staged && !openStaging) cleanupStaging = true;
 
   const retry = state === "CLOSED" && ["verified_locally", "pr_opened", "ready_for_review", "already_fixed"].includes(task.status);
   if (state === "MERGED") Object.assign(task, { status: "merged", reason: "merged by a human" });
