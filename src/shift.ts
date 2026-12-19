@@ -21,13 +21,13 @@ const STATE_FILE = "runs/shift.json";
 // Four roles, each an Omega agent with only the tools its job needs.
 // "proof" is the stage tool that must have really run for the role to count as done.
 const ROLES = [
-  { name: "scout", proof: "scout", tools: [reconcileTool, scoutTool, queueStatusTool],
+  { name: "scout", proof: "scout", stop: "queue_status", tools: [reconcileTool, scoutTool, queueStatusTool],
     job: "Call reconcile, then scout, then queue_status. Reply with one sentence: how many tasks are in the queue." },
-  { name: "repairer", proof: "repair", tools: [repairTool],
+  { name: "repairer", proof: "repair", stop: "repair", tools: [repairTool],
     job: "Call repair exactly once. Reply with one sentence saying whether it succeeded." },
-  { name: "publisher", proof: "publish", tools: [publishTool],
+  { name: "publisher", proof: "publish", stop: "publish", tools: [publishTool],
     job: "Call publish exactly once. Reply with one sentence saying whether it succeeded." },
-  { name: "reporter", proof: "report", tools: [reportTool, queueStatusTool],
+  { name: "reporter", proof: "report", stop: "queue_status", tools: [reportTool, queueStatusTool],
     job: "Call report exactly once, then queue_status. Reply with a two-sentence shift summary." },
 ] as const;
 type Role = (typeof ROLES)[number];
@@ -94,6 +94,8 @@ async function runRole(state: State, role: Role): Promise<boolean> {
         instructions: `You are the ${role.name} on the NightCrawler night shift. ${role.job} Do not call any tool more than once. Never invent results.`,
         model: model.id,
         tools: role.tools.map((t) => t.name),
+        // End the run when the role's main tool returns: no extra "summarise" model call (saves API requests)
+        toolUseBehavior: { stopAtTools: [role.stop] },
       };
       rec = await controller.submit(spec as any, { input: `Cycle ${state.cycle}: do your job now.` });
       state.runs[role.name] = rec.id;
