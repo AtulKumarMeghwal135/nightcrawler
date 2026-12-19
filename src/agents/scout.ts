@@ -54,4 +54,4 @@ await rename(`${CHECKPOINT}.tmp`, CHECKPOINT);
 
 const counts: Record<string, number> = {};
 for (const t of tasks) counts[t.status] = (counts[t.status] ?? 0) + 1;
-console.log(`Scout: ${issues.length} open issue(s) in SonarQube. Tasks by status:`, counts);
+console.log(`Scout: ${Number(issues.length)} open issue(s) in SonarQube. Tasks by status: ${JSON.stringify(counts)}`);

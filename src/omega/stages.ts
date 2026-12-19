@@ -10,7 +10,9 @@ const NIGHT_LOG = "runs/night.log";
 const STAGE_TIMEOUT_MS = 20 * 60_000;
 
 export function log(line: string) {
-  const text = `${new Date().toISOString()} ${line}`;
+  // One log entry is exactly one line: control characters (newlines included) cannot forge extra entries.
+  const clean = String(line).replace(/[\u0000-\u001f\u007f]/g, " ");
+  const text = `${new Date().toISOString()} ${clean}`;
   console.log(text);
   mkdirSync("runs", { recursive: true });
   appendFileSync(NIGHT_LOG, text + "\n");
