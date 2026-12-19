@@ -72,9 +72,21 @@ function saveState(s: State) {
   renameSync(STATE_FILE + ".tmp", STATE_FILE);
 }
 
+// An unfinished Omega run that is not part of this shift (left behind by an earlier stop) would be picked up
+// before ours and keep the shift one run behind forever. Clear those; keep our own, which may need recovery.
+async function clearStrays(state: State) {
+  const mine = new Set(Object.values(state.runs).filter(Boolean));
+  for (const r of await store.list()) {
+    if (!["queued", "running", "paused"].includes(r.status) || mine.has(r.id)) continue;
+    await controller.fail(r.id, "abandoned: not part of the current shift");
+    log(`cleared a leftover omega run ${r.id.slice(-8)} (${r.status})`);
+  }
+}
+
 // ---- Run one role as a durable Omega run ----------------------------------------------------
 async function runRole(state: State, role: Role): Promise<boolean> {
   for (let attempt = 1; attempt <= 3; attempt++) {
+    await clearStrays(state);
     let rec = state.runs[role.name] ? await store.get(state.runs[role.name]) : undefined;
     if (!rec || ["succeeded", "failed", "cancelled"].includes(rec.status)) {
       const spec = {
