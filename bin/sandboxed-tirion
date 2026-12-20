@@ -15,8 +15,8 @@ exec bwrap \
   --bind "$HOME/.config/tirion" /sandbox/home/.config/tirion \
   --bind "$HOME/.local/share/Tirion" /sandbox/home/.local/share/Tirion \
   --bind "$HOME/.tirion" /sandbox/home/.tirion \
-  --bind "$DEMO" /sandbox/work \
+  --bind "$DEMO" "/sandbox/work-$(basename "$DEMO")" \
   --unshare-pid --die-with-parent \
   --setenv HOME /sandbox/home \
-  --chdir /sandbox/work \
+  --chdir "/sandbox/work-$(basename "$DEMO")" \
   /sandbox/tirion "$@"
