@@ -14,7 +14,9 @@ const HOURS = Number(process.env.RUN_HOURS ?? 1);
 const DELAY_MS = Number(process.env.DELAY_SECONDS ?? 90) * 1000; // pause between cycles (rate limits)
 const IDLE_MS = Number(process.env.IDLE_SECONDS ?? 600) * 1000; // pause when the queue is empty
 const STOP_WHEN_IDLE = process.env.NJ_STOP_WHEN_IDLE === "1";
-const MAX_FAILURES = 5;
+const FALLBACK = process.env.NJ_FALLBACK_MODEL ?? "google:gemini-3.5-flash-lite"; // used on the last attempt when the main model is busy
+const MAX_FAILURES = Number(process.env.NJ_MAX_FAILURES ?? 12); // failed cycles in a row before the shift gives up
+const BUSY = /429|quota|RESOURCE_EXHAUSTED|503|UNAVAILABLE|high demand|overloaded/i;
 const BACKOFF_S = Number(process.env.NJ_BACKOFF_SECONDS ?? 60); // wait this long (times the attempt number) when the model is busy or over quota
 const STATE_FILE = "runs/shift.json";
 
@@ -33,13 +35,14 @@ const ROLES = [
 type Role = (typeof ROLES)[number];
 
 // ---- Omega wiring -------------------------------------------------------------------------
-function buildModel() {
-  if (process.env.NJ_FAKE_MODEL === "1") return fakeModel(); // tests only: no key, no network
-  return createProviderFromModel(MODEL);
+function buildModel(name: string, down = false) {
+  if (process.env.NJ_FAKE_MODEL === "1") return fakeModel(name, down); // tests only: no key, no network
+  return createProviderFromModel(name);
 }
-function fakeModel() {
+function fakeModel(name: string, down: boolean) {
   // Test double: calls every tool the agent has, in order, then answers.
-  return functionModel({ id: "fake", respond: (req: any) => {
+  return functionModel({ id: name, respond: (req: any) => {
+    if (down) throw new Error("503 UNAVAILABLE: This model is currently experiencing high demand (simulated outage)");
     const names: string[] = (req.tools ?? []).map((t: any) => t.name);
     const done = req.messages.filter((m: any) => m.role === "tool").length;
     if (done < names.length) return { toolCalls: [{ id: `c${done}`, name: names[done], arguments: {} }] };
@@ -48,8 +51,18 @@ function fakeModel() {
 }
 
 mkdirSync("runs", { recursive: true });
-const model = buildModel();
+const model = buildModel(MODEL, process.env.NJ_FAKE_PRIMARY_DOWN === "1");
+const fallbackModel = FALLBACK && FALLBACK !== MODEL ? buildModel(FALLBACK) : undefined;
 const providers = new ProviderRegistry().register(model);
+if (fallbackModel) providers.register(fallbackModel);
+// The main model, except on the last attempt after the provider was busy or over quota: then the fallback.
+function pickModel(attempt: number, busySeen: boolean, role: string) {
+  if (fallbackModel && attempt >= 3 && busySeen) {
+    log(`role ${role}: ${MODEL} was busy; using fallback model ${FALLBACK} for this attempt`);
+    return fallbackModel;
+  }
+  return model;
+}
 const registry = new ToolRegistry();
 const allTools = [reconcileTool, scoutTool, repairTool, publishTool, reportTool, queueStatusTool];
 for (const t of allTools) registry.register(t);
@@ -85,6 +98,7 @@ async function clearStrays(state: State) {
 
 // ---- Run one role as a durable Omega run ----------------------------------------------------
 async function runRole(state: State, role: Role): Promise<boolean> {
+  let busySeen = false;
   for (let attempt = 1; attempt <= 3; attempt++) {
     await clearStrays(state);
     let rec = state.runs[role.name] ? await store.get(state.runs[role.name]) : undefined;
@@ -92,7 +106,7 @@ async function runRole(state: State, role: Role): Promise<boolean> {
       const spec = {
         name: `nightcrawler-${role.name}`,
         instructions: `You are the ${role.name} on the NightCrawler night shift. ${role.job} Do not call any tool more than once. Never invent results.`,
-        model: model.id,
+        model: pickModel(attempt, busySeen, role.name).id,
         tools: role.tools.map((t) => t.name),
         // End the run when the role's main tool returns: no extra "summarise" model call (saves API requests)
         toolUseBehavior: { stopAtTools: [role.stop] },
@@ -115,10 +129,13 @@ async function runRole(state: State, role: Role): Promise<boolean> {
     if (rec.status === "succeeded" && !proven) log(`role ${role.name}: the agent finished but stage "${role.proof}" did not run successfully; not trusting its summary`);
     else if (/indeterminate/i.test(rec.error ?? "")) log(`role ${role.name}: interrupted in the middle of stage "${role.proof}". Omega will not blindly repeat it. Stage scripts recover from the task file and git, so starting a fresh run`);
     else log(`role ${role.name}: run ${rec.status}: ${(rec.error ?? "").slice(0, 200)}`);
-    if (/429|quota|RESOURCE_EXHAUSTED|503|UNAVAILABLE|high demand|overloaded/i.test(rec.error ?? "")) {
-      const wait = BACKOFF_S * attempt;
-      log(`the model provider is busy or over quota; waiting ${wait}s before trying again`);
-      await sleep(wait * 1000);
+    if (BUSY.test(rec.error ?? "")) {
+      busySeen = true;
+      if (attempt < 3) { // no point waiting after the last attempt
+        const wait = BACKOFF_S * attempt;
+        log(`the model provider is busy or over quota; waiting ${wait}s before trying again`);
+        await sleep(wait * 1000);
+      }
     }
     state.runs[role.name] = ""; // force a new run on the next attempt
   }
