@@ -26,7 +26,9 @@ Four Omega agents take turns, each with only the tools its job needs. Each agent
 | Publisher | Push staged fixes, open or update one pull request, wait for the quality gate | `publish` |
 | Reporter | Write the morning report | `report` |
 
-Crash behavior: if the process is stopped between steps, Omega resumes the run without repeating finished work. If it is stopped in the middle of a step, Omega refuses to blindly repeat that step, and the stage scripts recover from the task file and Git.
+Crash behavior: if the process is stopped between steps, Omega resumes the run without repeating finished work. If it is stopped in the middle of a step, Omega refuses to blindly repeat that step, and the stage scripts recover from the task file and Git. This was tested on the real system: a `kill -9` in the middle of a Tirion repair, then a restart. The new process found the half-finished run, started a fresh one, and completed the same fix.
+
+When the model provider is busy (HTTP 503) or over quota, the shift waits and retries. On the last attempt of a role it switches to a fallback model. It stops early only after 12 failed cycles in a row (`NJ_MAX_FAILURES`).
 
 Tirion runs inside a bubblewrap sandbox (`bin/sandboxed-tirion`). It can see only the target repository and its own program and state folders, not your home directory or credentials.
 
@@ -35,12 +37,12 @@ Tirion runs inside a bubblewrap sandbox (`bin/sandboxed-tirion`). It can see onl
 - Tirion: the repair worker, and a tool used to build parts of this repository
 - Omega (`@future-agi/omega-core`): the agents and durable runs
 - SonarQube Cloud: the issue source and the quality gate
-- Gemini models through the Google API
+- Google AI models on the free tier: Gemma 4 26B runs the agents, and Gemini 3.5 Flash Lite runs Tirion and serves as the fallback model
 - TypeScript on Node.js 22
 
 ## How this was built, honestly
 
-Most of the source was written in conversation with an AI assistant (Claude), directed and run step by step by the author. Parts of this repository, including the tests, were written with Tirion. The commit history shows which commits were made this way. The project's demo target is a separate repository whose issues were planted on purpose for testing.
+AI assistants helped plan, write and review this code under the author's direction: ChatGPT, used for early planning; Claude, used in conversation to design, draft and review the source; and Tirion, which wrote the unit tests and does the repairs at runtime. The author chose the design, ran every command, and reviewed and merged every pull request on the demo target. The unit tests in `test/policy.test.ts` were written by Tirion (the prompt is kept in `prompts/`). One assertion was corrected by hand to match SonarQube Cloud's real message format, and the tests were checked by deliberately breaking `src/policy.ts` and confirming they fail. The commit history shows which commits were made this way. The project's demo target is a separate repository whose issues were planted on purpose for testing.
 
 ## Quick start
 
@@ -49,11 +51,21 @@ Requirements: Node.js 22 or newer, Git, the GitHub CLI (`gh`, signed in), Tirion
 1. Clone the target repository next to this one as `~/nightjanitor-demo` (see "Demo target" below).
 2. Create a private `.env` file in this folder with `GEMINI_API_KEY` and `NJ_TIRION_BIN` (the full path to `bin/sandboxed-tirion`). Never commit it. It is already in `.gitignore`.
 3. Install dependencies: `npm install`
-4. Run a short shift: `RUN_HOURS=0.25 DELAY_SECONDS=120 NJ_FRESH=1 node --env-file=.env src/shift.ts`
+4. Run a short shift: `NJ_MODEL=google:gemma-4-26b-a4b-it RUN_HOURS=0.25 DELAY_SECONDS=120 NJ_FRESH=1 node --env-file=.env src/shift.ts`
 
-Settings (environment variables): `RUN_HOURS`, `DELAY_SECONDS`, `IDLE_SECONDS`, `NJ_MODEL`, `NJ_STOP_WHEN_IDLE`, `NJ_FRESH`, `NJ_BACKOFF_SECONDS`.
+Settings (environment variables): `RUN_HOURS`, `DELAY_SECONDS`, `IDLE_SECONDS`, `NJ_MODEL`, `NJ_FALLBACK_MODEL`, `NJ_MAX_FAILURES`, `NJ_STOP_WHEN_IDLE`, `NJ_FRESH`, `NJ_BACKOFF_SECONDS`. Tirion's own model is set with `TIRION_MODEL` (default `gemini-3.5-flash-lite`).
 
 The shift writes `runs/night.log` (a timestamped log of every stage), `runs/tasks.json` (the task queue) and `runs/report.md` (the morning report).
+
+## Running on free-tier models
+
+This project was built and run without paid API usage. What the author observed on a free Google AI Studio project in December 2026 (limits can change):
+
+- `gemini-3.5-flash-lite`: 500 requests per day, 15 per minute. One Tirion repair uses about 7 requests.
+- `gemini-3.8-flash`: 20 requests per day, so it cannot carry a whole night.
+- `gemma-4-26b-a4b-it`: a large daily limit, but it often answers HTTP 503 "high demand". The retry, back-off and fallback logic exists because of this.
+
+One full cycle (scout, repair, publish, report) costs roughly 7 agent requests plus about 7 Tirion requests. For a long run, use a delay between cycles (for example `DELAY_SECONDS=540`) so the daily limit lasts.
 
 ## Demo target
 
@@ -62,6 +74,12 @@ The target repository is https://github.com/AtulKumarMeghwal135/nightjanitor-dem
 ## Tests
 
     npm test
+
+The tests cover the policy checks in `src/policy.ts` (which tasks may be attempted, whether a flagged call is still present, whether a patch really removes it).
+
+## Evidence of the unattended run
+
+To be added after the 6-hour run: the unedited `runs/night.log`, the final morning report, and the pull request it produced.
 
 ## License
 
