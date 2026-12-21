@@ -72,7 +72,8 @@ function stageTool(stage: string, description: string) {
       appendFileSync(STAGE_LOG, JSON.stringify({ stage, ok: code === 0, code, at: new Date().toISOString() }) + "\n");
       log(`stage ${stage} finished: ${code === 0 ? "ok" : `FAILED (exit ${code})`} in ${seconds}s`);
       const tail = output.trim().split("\n").slice(-12).join("\n");
-      log(`  ${stage} said: ${tail.split("\n").pop()}`);
+      if (code === 0) log(`  ${stage} said: ${tail.split("\n").pop()}`);
+      else for (const line of tail.split("\n").filter(Boolean)) log(`  ${stage} output: ${line}`);
       return { stage, ok: code === 0, exitCode: code, seconds, output: tail };
     },
   });

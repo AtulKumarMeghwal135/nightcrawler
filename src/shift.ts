@@ -179,7 +179,7 @@ while (Date.now() < state.deadline && state.failures < MAX_FAILURES) {
   state.cycle += 1; state.next = 0; state.runs = {};
   saveState(state);
   if (!actionable && STOP_WHEN_IDLE) break;
-  await sleep(actionable ? DELAY_MS : IDLE_MS);
+  await sleep(Math.max(0, Math.min(actionable ? DELAY_MS : IDLE_MS, state.deadline - Date.now()))); // never sleep past the deadline
 }
 log(state.failures >= MAX_FAILURES ? `stopped after ${MAX_FAILURES} failed cycles in a row` : "shift over");
 state.finished = true; saveState(state);
