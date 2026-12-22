@@ -79,7 +79,30 @@ The tests cover the policy checks in `src/policy.ts` (which tasks may be attempt
 
 ## Evidence of the unattended run
 
-To be added after the 6-hour run: the unedited `runs/night.log`, the final morning report, and the pull request it produced.
+One unattended run on 22 December 2026, from 04:35:41Z to 10:44:22Z (10:05 to 16:14 IST): **6 hours 8 minutes 41 seconds**. It was started with:
+
+    NJ_MODEL=google:gemma-4-26b-a4b-it RUN_HOURS=6.1 DELAY_SECONDS=540 NJ_FRESH=1 node --env-file=.env src/shift.ts
+
+The author only read the log and the queue file while it ran. The unedited files are in [`evidence/`](evidence/): `night.log`, `report.md`, `tasks.json`, `stages.jsonl`, and the SHA-256 of the log in `night.log.sha256`. The numbers below were counted from `night.log` with `grep`.
+
+| What | Count |
+|---|---|
+| Cycles | 28 |
+| Fixes made by Tirion, verified, and staged in the pull request | 13 |
+| Issues found already fixed by an earlier staged fix (no repair needed) | 14 |
+| Fixes rejected by the tests | 1 |
+| Model provider busy or over quota (HTTP 503 or quota) | 35 |
+| Times the fallback model was used | 8 |
+| Stage crashes, detected and retried | 2 |
+
+What the log shows, in plain words:
+
+- The 13 verified fixes are in one pull request on the demo repository: [nightjanitor-demo #15](https://github.com/AtulKumarMeghwal135/nightjanitor-demo/pull/15). The author reviewed the diff before any merge.
+- One fix was rejected because the tests failed on it, and its branch was discarded (`night.log`, line 356). The log records that the tests failed, not why.
+- Two `scout` stages crashed on a transient network error (`ENETUNREACH`). In both cases the plain-code check noticed that the stage had not really succeeded, did not trust the agent's summary, and the retry worked.
+- The model provider was busy 35 times. The shift waited and retried, and on the last attempt of a role it used the fallback model.
+
+A separate, shorter pull-the-plug test (a `kill -9` in the middle of a Tirion repair, then a restart) is shown in the demo video and is not part of this log.
 
 ## License
 
